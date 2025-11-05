@@ -9,6 +9,10 @@
 #include "clip.h"
 #include "clip_lock_impl.h"
 
+#include <windows.h>
+#include <thread>
+#include <atomic>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -403,6 +407,107 @@ format register_format(const std::string& name) {
   // From MSDN, registered clipboard formats are identified by values
   // in the range 0xC000 through 0xFFFF.
   return (format)RegisterClipboardFormatW(&buf[0]);
+}
+
+// listener implementation for Windows
+
+namespace clip {
+
+namespace {
+
+std::atomic<bool> g_listener_running(false);
+std::thread g_listener_thread;
+clipboard_change_callback g_listener_callback = nullptr;
+void* g_listener_context = nullptr;
+
+void listener_thread() {
+  HWND hwnd = CreateWindowEx(
+    0,
+    TEXT("STATIC"),
+    TEXT("Clipboard Listener"),
+    0,
+    0, 0, 0, 0,
+    HWND_MESSAGE,
+    nullptr,
+    nullptr,
+    nullptr
+  );
+  
+  if (!hwnd) {
+    return;
+  }
+  
+  // Register clipboard viewer
+  SetClipboardViewer(hwnd);
+  
+  MSG msg;
+  while (g_listener_running && GetMessage(&msg, nullptr, 0, 0)) {
+    switch (msg.message) {
+      case WM_CLIPBOARDUPDATE:
+        if (g_listener_callback) {
+          g_listener_callback(g_listener_context);
+        }
+        break;
+        
+      case WM_CHANGECBCHAIN:
+        if (msg.wParam == (WPARAM)GetClipboardViewer()) {
+          SetClipboardViewer((HWND)msg.lParam);
+        } else {
+          SendMessage((HWND)msg.lParam, WM_CHANGECBCHAIN, msg.wParam, msg.lParam);
+        }
+        break;
+        
+      default:
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+        break;
+    }
+  }
+  
+  ChangeClipboardChain(hwnd, GetClipboardViewer());
+  DestroyWindow(hwnd);
+}
+
+} // anonymous namespace
+
+listener::impl::impl(clipboard_change_callback callback, void* context)
+  : m_callback(callback)
+  , m_context(context) {
+}
+
+listener::impl::~impl() {
+  stop();
+}
+
+bool listener::impl::start() {
+  if (g_listener_running) {
+    return false;
+  }
+  
+  g_listener_callback = m_callback;
+  g_listener_context = m_context;
+  g_listener_running = true;
+  g_listener_thread = std::thread(listener_thread);
+  
+  return true;
+}
+
+bool listener::impl::stop() {
+  if (!g_listener_running) {
+    return false;
+  }
+  
+  g_listener_running = false;
+  PostThreadMessage(GetThreadId(g_listener_thread.native_handle()), WM_QUIT, 0, 0);
+  
+  if (g_listener_thread.joinable()) {
+    g_listener_thread.join();
+  }
+  
+  g_listener_callback = nullptr;
+  g_listener_context = nullptr;
+  
+  return true;
 }
 
 } // namespace clip

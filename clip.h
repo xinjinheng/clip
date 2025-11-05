@@ -197,7 +197,95 @@ namespace clip {
 #endif // CLIP_ENABLE_IMAGE
 
   // ======================================================================
-  // Platform-specific
+// Clipboard change listener
+
+typedef void (*clipboard_change_callback)(void* context);
+
+class listener {
+public:
+  listener(clipboard_change_callback callback, void* context = nullptr);
+  ~listener();
+
+  bool start();
+  bool stop();
+
+private:
+  class impl;
+  std::unique_ptr<impl> p;
+};
+
+// ======================================================================
+// Encryption
+
+#if CLIP_ENABLE_ENCRYPTION
+
+class encryption {
+public:
+  static bool set_encryption_enabled(bool enabled);
+  static bool is_encryption_enabled();
+  
+  static bool set_encryption_key(const std::string& key);
+  static std::string get_encryption_key();
+  
+  static bool encrypt_text(const std::string& plaintext, std::string& ciphertext);
+  static bool decrypt_text(const std::string& ciphertext, std::string& plaintext);
+  
+  static bool encrypt_data(const void* data, size_t data_size, std::vector<uint8_t>& encrypted_data);
+  static bool decrypt_data(const void* encrypted_data, size_t encrypted_size, std::vector<uint8_t>& decrypted_data);
+};
+
+#endif // CLIP_ENABLE_ENCRYPTION
+
+// ======================================================================
+// History
+
+class history {
+public:
+  // History record
+  struct record {
+    std::time_t timestamp;
+    format data_format;
+    std::vector<uint8_t> data;
+    std::string text;
+    
+    // Check if this record contains text
+    bool is_text() const { return !text.empty(); }
+    
+    // Check if this record contains binary data
+    bool is_binary() const { return !data.empty(); }
+    
+    // Get the format name
+    std::string format_name() const { return clip::format_name(data_format); }
+  };
+  
+  // Maximum number of history records
+  static const size_t max_history_size = 20;
+  
+  // Get the list of history records
+  static std::vector<record> get_history();
+  
+  // Clear the history
+  static void clear_history();
+  
+  // Restore a record from history to the clipboard
+  static bool restore_record(const record& rec);
+  
+  // Remove a record from history
+  static bool remove_record(const record& rec);
+  
+  // Remove a record from history by index
+  static bool remove_record(size_t index);
+  
+private:
+  // Add a new record to history
+  static void add_record(const record& rec);
+  
+  // Friend class to allow access to add_record
+  friend class clipboard;
+};
+
+// ======================================================================
+// Platform-specific
   // ======================================================================
 
   // Only for X11: Sets the time (in milliseconds) that we must wait

@@ -1120,4 +1120,196 @@ format register_format(const std::string& name) {
   return get_manager()->register_format(name);
 }
 
+// listener implementation for X11
+
+namespace clip {
+
+namespace {
+
+class X11ClipboardObserver {
+public:
+  X11ClipboardObserver(clipboard_change_callback callback, void* context)
+    : m_callback(callback)
+    , m_context(context)
+    , m_running(false) {
+  }
+  
+  ~X11ClipboardObserver() {
+    stop();
+  }
+  
+  bool start() {
+    if (m_running) {
+      return false;
+    }
+    
+    m_running = true;
+    m_thread = std::thread(&X11ClipboardObserver::runLoop, this);
+    
+    return true;
+  }
+  
+  bool stop() {
+    if (!m_running) {
+      return false;
+    }
+    
+    m_running = false;
+    
+    // Stop the thread
+    if (m_thread.joinable()) {
+      m_thread.join();
+    }
+    
+    return true;
+  }
+  
+private:
+  void runLoop() {
+    // Connect to X server
+    xcb_connection_t* connection = xcb_connect(nullptr, nullptr);
+    if (!connection) {
+      return;
+    }
+    
+    // Get setup info
+    const xcb_setup_t* setup = xcb_get_setup(connection);
+    if (!setup) {
+      xcb_disconnect(connection);
+      return;
+    }
+    
+    // Get default screen
+    xcb_screen_iterator_t iter = xcb_setup_roots_iterator(setup);
+    xcb_screen_t* screen = iter.data;
+    if (!screen) {
+      xcb_disconnect(connection);
+      return;
+    }
+    
+    // Create a window for receiving events
+    uint32_t event_mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+    xcb_window_t window = xcb_generate_id(connection);
+    xcb_create_window(
+      connection,
+      0,
+      window,
+      screen->root,
+      0, 0, 1, 1, 0,
+      XCB_WINDOW_CLASS_INPUT_OUTPUT,
+      screen->root_visual,
+      XCB_CW_EVENT_MASK,
+      &event_mask
+    );
+    
+    // Get CLIPBOARD atom
+    xcb_intern_atom_cookie_t atom_cookie = xcb_intern_atom(
+      connection,
+      0,
+      sizeof("CLIPBOARD")-1,
+      "CLIPBOARD"
+    );
+    xcb_intern_atom_reply_t* atom_reply = xcb_intern_atom_reply(connection, atom_cookie, nullptr);
+    if (!atom_reply) {
+      xcb_destroy_window(connection, window);
+      xcb_disconnect(connection);
+      return;
+    }
+    xcb_atom_t clipboard_atom = atom_reply->atom;
+    free(atom_reply);
+    
+    // Get current selection owner
+    xcb_get_selection_owner_cookie_t owner_cookie = xcb_get_selection_owner(
+      connection,
+      clipboard_atom
+    );
+    xcb_get_selection_owner_reply_t* owner_reply = xcb_get_selection_owner_reply(connection, owner_cookie, nullptr);
+    xcb_window_t current_owner = XCB_NONE;
+    if (owner_reply) {
+      current_owner = owner_reply->owner;
+      free(owner_reply);
+    }
+    
+    // Loop to check for clipboard changes
+    while (m_running) {
+      // Check if there are events
+      xcb_generic_event_t* event;
+      while ((event = xcb_poll_for_event(connection))) {
+        if (event->response_type == XCB_SELECTION_CLEAR) {
+          xcb_selection_clear_event_t* clear_event = reinterpret_cast<xcb_selection_clear_event_t*>(event);
+          if (clear_event->selection == clipboard_atom) {
+            current_owner = XCB_NONE;
+            if (m_callback) {
+              m_callback(m_context);
+            }
+          }
+        } else if (event->response_type == XCB_SELECTION_NOTIFY) {
+          xcb_selection_notify_event_t* notify_event = reinterpret_cast<xcb_selection_notify_event_t*>(event);
+          if (notify_event->selection == clipboard_atom) {
+            if (notify_event->owner != current_owner) {
+              current_owner = notify_event->owner;
+              if (m_callback) {
+                m_callback(m_context);
+              }
+            }
+          }
+        }
+        free(event);
+      }
+      
+      // Check if selection owner has changed
+      owner_cookie = xcb_get_selection_owner(connection, clipboard_atom);
+      owner_reply = xcb_get_selection_owner_reply(connection, owner_cookie, nullptr);
+      if (owner_reply) {
+        if (owner_reply->owner != current_owner) {
+          current_owner = owner_reply->owner;
+          if (m_callback) {
+            m_callback(m_context);
+          }
+        }
+        free(owner_reply);
+      }
+      
+      // Sleep for a short time to reduce CPU usage
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    
+    // Clean up
+    xcb_destroy_window(connection, window);
+    xcb_disconnect(connection);
+  }
+  
+  bool m_running;
+  std::thread m_thread;
+  clipboard_change_callback m_callback;
+  void* m_context;
+};
+
+} // anonymous namespace
+
+listener::impl::impl(clipboard_change_callback callback, void* context)
+  : m_callback(callback)
+  , m_context(context) {
+}
+
+listener::impl::~impl() {
+  stop();
+}
+
+bool listener::impl::start() {
+  if (!m_observer) {
+    m_observer = std::make_unique<X11ClipboardObserver>(m_callback, m_context);
+  }
+  
+  return m_observer->start();
+}
+
+bool listener::impl::stop() {
+  if (m_observer) {
+    return m_observer->stop();
+  }
+  
+  return false;
+}
+
 } // namespace clip

@@ -7,6 +7,14 @@
 #include "clip.h"
 #include "clip_lock_impl.h"
 
+#if CLIP_ENABLE_ENCRYPTION
+#include <openssl/aes.h>
+#include <openssl/rand.h>
+#include <openssl/evp.h>
+#include <openssl/err.h>
+#include <vector>
+#endif
+
 #include <vector>
 #include <stdexcept>
 
@@ -179,6 +187,266 @@ void set_error_handler(error_handler handler) {
 error_handler get_error_handler() {
   return g_error_handler;
 }
+
+// listener implementation
+
+listener::listener(clipboard_change_callback callback, void* context)
+  : p(new impl(callback, context)) {
+}
+
+listener::~listener() = default;
+
+bool listener::start() {
+  return p->start();
+}
+
+bool listener::stop() {
+  return p->stop();
+}
+
+#if CLIP_ENABLE_ENCRYPTION
+
+// encryption implementation
+
+namespace clip {
+
+namespace {
+
+bool g_encryption_enabled = false;
+std::string g_encryption_key;
+
+// AES-256 requires 32-byte key
+const size_t AES_256_KEY_SIZE = 32;
+const size_t AES_BLOCK_SIZE = 16;
+
+// Pad the data to be a multiple of AES_BLOCK_SIZE
+std::vector<uint8_t> pad(const std::vector<uint8_t>& data) {
+  size_t padding = AES_BLOCK_SIZE - (data.size() % AES_BLOCK_SIZE);
+  std::vector<uint8_t> padded_data = data;
+  padded_data.insert(padded_data.end(), padding, padding);
+  return padded_data;
+}
+
+// Unpad the data
+std::vector<uint8_t> unpad(const std::vector<uint8_t>& data) {
+  if (data.empty()) {
+    return data;
+  }
+  
+  size_t padding = data.back();
+  if (padding > AES_BLOCK_SIZE || padding > data.size()) {
+    return data;
+  }
+  
+  return std::vector<uint8_t>(data.begin(), data.end() - padding);
+}
+
+} // anonymous namespace
+
+bool encryption::set_encryption_enabled(bool enabled) {
+  g_encryption_enabled = enabled;
+  return true;
+}
+
+bool encryption::is_encryption_enabled() {
+  return g_encryption_enabled;
+}
+
+bool encryption::set_encryption_key(const std::string& key) {
+  // Ensure the key is exactly AES_256_KEY_SIZE bytes
+  if (key.size() != AES_256_KEY_SIZE) {
+    return false;
+  }
+  
+  g_encryption_key = key;
+  return true;
+}
+
+std::string encryption::get_encryption_key() {
+  return g_encryption_key;
+}
+
+bool encryption::encrypt_text(const std::string& plaintext, std::string& ciphertext) {
+  if (!g_encryption_enabled || g_encryption_key.empty()) {
+    return false;
+  }
+  
+  std::vector<uint8_t> data(plaintext.begin(), plaintext.end());
+  std::vector<uint8_t> encrypted_data;
+  
+  if (!encrypt_data(data.data(), data.size(), encrypted_data)) {
+    return false;
+  }
+  
+  ciphertext.assign(encrypted_data.begin(), encrypted_data.end());
+  return true;
+}
+
+bool encryption::decrypt_text(const std::string& ciphertext, std::string& plaintext) {
+  if (!g_encryption_enabled || g_encryption_key.empty()) {
+    return false;
+  }
+  
+  std::vector<uint8_t> data(ciphertext.begin(), ciphertext.end());
+  std::vector<uint8_t> decrypted_data;
+  
+  if (!decrypt_data(data.data(), data.size(), decrypted_data)) {
+    return false;
+  }
+  
+  plaintext.assign(decrypted_data.begin(), decrypted_data.end());
+  return true;
+}
+
+bool encryption::encrypt_data(const void* data, size_t data_size, std::vector<uint8_t>& encrypted_data) {
+  if (!g_encryption_enabled || g_encryption_key.empty() || !data || data_size == 0) {
+    return false;
+  }
+  
+  try {
+    // Initialize OpenSSL
+    OpenSSL_add_all_algorithms();
+    ERR_load_crypto_strings();
+    
+    // Create EVP context
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+      return false;
+    }
+    
+    // Generate IV
+    std::vector<uint8_t> iv(AES_BLOCK_SIZE);
+    if (RAND_bytes(iv.data(), iv.size()) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    // Set up encryption
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, 
+                           reinterpret_cast<const unsigned char*>(g_encryption_key.c_str()), 
+                           iv.data()) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    // Pad the data
+    std::vector<uint8_t> padded_data(data_size);
+    memcpy(padded_data.data(), data, data_size);
+    padded_data = pad(padded_data);
+    
+    // Allocate space for encrypted data
+    encrypted_data.resize(iv.size() + padded_data.size() + AES_BLOCK_SIZE);
+    size_t encrypted_size = 0;
+    size_t final_size = 0;
+    
+    // Write IV first
+    memcpy(encrypted_data.data(), iv.data(), iv.size());
+    encrypted_size += iv.size();
+    
+    // Encrypt data
+    if (EVP_EncryptUpdate(ctx, 
+                          encrypted_data.data() + encrypted_size, 
+                          reinterpret_cast<int*>(&final_size), 
+                          padded_data.data(), 
+                          padded_data.size()) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    encrypted_size += final_size;
+    
+    // Finalize encryption
+    if (EVP_EncryptFinal_ex(ctx, 
+                            encrypted_data.data() + encrypted_size, 
+                            reinterpret_cast<int*>(&final_size)) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    encrypted_size += final_size;
+    
+    // Resize to actual size
+    encrypted_data.resize(encrypted_size);
+    
+    // Clean up
+    EVP_CIPHER_CTX_free(ctx);
+    
+    return true;
+  } catch (const std::exception& e) {
+    return false;
+  }
+}
+
+bool encryption::decrypt_data(const void* encrypted_data, size_t encrypted_size, std::vector<uint8_t>& decrypted_data) {
+  if (!g_encryption_enabled || g_encryption_key.empty() || !encrypted_data || encrypted_size < AES_BLOCK_SIZE) {
+    return false;
+  }
+  
+  try {
+    // Initialize OpenSSL
+    OpenSSL_add_all_algorithms();
+    ERR_load_crypto_strings();
+    
+    // Create EVP context
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+      return false;
+    }
+    
+    // Extract IV
+    std::vector<uint8_t> iv(AES_BLOCK_SIZE);
+    memcpy(iv.data(), encrypted_data, iv.size());
+    
+    // Set up decryption
+    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, 
+                           reinterpret_cast<const unsigned char*>(g_encryption_key.c_str()), 
+                           iv.data()) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    // Allocate space for decrypted data
+    decrypted_data.resize(encrypted_size - iv.size() + AES_BLOCK_SIZE);
+    size_t decrypted_size = 0;
+    size_t final_size = 0;
+    
+    // Decrypt data
+    if (EVP_DecryptUpdate(ctx, 
+                          decrypted_data.data(), 
+                          reinterpret_cast<int*>(&final_size), 
+                          reinterpret_cast<const unsigned char*>(encrypted_data) + iv.size(), 
+                          encrypted_size - iv.size()) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    decrypted_size += final_size;
+    
+    // Finalize decryption
+    if (EVP_DecryptFinal_ex(ctx, 
+                            decrypted_data.data() + decrypted_size, 
+                            reinterpret_cast<int*>(&final_size)) != 1) {
+      EVP_CIPHER_CTX_free(ctx);
+      return false;
+    }
+    
+    decrypted_size += final_size;
+    
+    // Unpad the data
+    decrypted_data = unpad(decrypted_data);
+    
+    // Clean up
+    EVP_CIPHER_CTX_free(ctx);
+    
+    return true;
+  } catch (const std::exception& e) {
+    return false;
+  }
+}
+
+} // namespace clip
+
+#endif // CLIP_ENABLE_ENCRYPTION
 
 #ifdef HAVE_XCB_XLIB_H
 static int g_x11_timeout = 1000;
