@@ -11,6 +11,8 @@
 #include <cassert>
 #include <vector>
 #include <map>
+#include <thread>
+#include <atomic>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Foundation/Foundation.h>
@@ -372,6 +374,122 @@ format register_format(const std::string& name) {
   g_name_to_format[name] = new_format;
   g_format_to_name[new_format] = name;
   return new_format;
+}
+
+// listener implementation for macOS
+
+namespace clip {
+
+namespace {
+
+class PasteboardObserver {
+public:
+  PasteboardObserver(clipboard_change_callback callback, void* context)
+    : m_callback(callback)
+    , m_context(context) {
+  }
+  
+  ~PasteboardObserver() {
+    stop();
+  }
+  
+  bool start() {
+    if (m_running) {
+      return false;
+    }
+    
+    m_running = true;
+    m_thread = std::thread(&PasteboardObserver::runLoop, this);
+    
+    return true;
+  }
+  
+  bool stop() {
+    if (!m_running) {
+      return false;
+    }
+    
+    m_running = false;
+    
+    // Stop the run loop
+    CFRunLoopStop(m_runLoop);
+    
+    if (m_thread.joinable()) {
+      m_thread.join();
+    }
+    
+    return true;
+  }
+  
+private:
+  void runLoop() {
+    // Create a run loop source
+    CFRunLoopSourceContext context = {0};
+    context.perform = [](void* info) {
+      // Do nothing
+    };
+    
+    CFRunLoopSourceRef source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+    m_runLoop = CFRunLoopGetCurrent();
+    
+    // Add the source to the run loop
+    CFRunLoopAddSource(m_runLoop, source, kCFRunLoopCommonModes);
+    
+    // Register for pasteboard notifications
+    NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
+    m_observation = [pasteboard addObserverForName:NSPasteboardChangedNotification
+                                           object:nil
+                                            queue:[NSOperationQueue mainQueue]
+                                       usingBlock:^(NSNotification* notification) {
+      if (m_callback) {
+        m_callback(m_context);
+      }
+    }];
+    
+    // Run the run loop
+    while (m_running) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+    }
+    
+    // Clean up
+    [m_observation invalidate];
+    CFRunLoopRemoveSource(m_runLoop, source, kCFRunLoopCommonModes);
+    CFRelease(source);
+  }
+  
+  bool m_running = false;
+  std::thread m_thread;
+  CFRunLoopRef m_runLoop = nullptr;
+  id m_observation = nil;
+  clipboard_change_callback m_callback;
+  void* m_context;
+};
+
+} // anonymous namespace
+
+listener::impl::impl(clipboard_change_callback callback, void* context)
+  : m_callback(callback)
+  , m_context(context) {
+}
+
+listener::impl::~impl() {
+  stop();
+}
+
+bool listener::impl::start() {
+  if (!m_observer) {
+    m_observer = std::make_unique<PasteboardObserver>(m_callback, m_context);
+  }
+  
+  return m_observer->start();
+}
+
+bool listener::impl::stop() {
+  if (m_observer) {
+    return m_observer->stop();
+  }
+  
+  return false;
 }
 
 } // namespace clip

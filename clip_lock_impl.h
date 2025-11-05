@@ -35,6 +35,19 @@ private:
   bool m_locked;
 };
 
+class listener::impl {
+public:
+  impl(clipboard_change_callback callback, void* context);
+  ~impl();
+
+  bool start();
+  bool stop();
+
+private:
+  clipboard_change_callback m_callback;
+  void* m_context;
+};
+
 } // namespace clip
 
 #endif
