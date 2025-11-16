@@ -32,6 +32,9 @@ if(CLIP_ENABLE_IMAGE)
   target_compile_definitions(clip PUBLIC -DCLIP_ENABLE_IMAGE=1)
 endif()
 
+# Add synchronization, AI, and security modules
+target_sources(clip PRIVATE clip_sync.cpp clip_ai.cpp clip_security.cpp)
+
 if(WIN32 AND CLIP_ENABLE_LIST_FORMATS)
   target_compile_definitions(clip PUBLIC -DCLIP_ENABLE_LIST_FORMATS=1)
 endif()
@@ -93,6 +96,14 @@ elseif(UNIX AND NOT EMSCRIPTEN)
     target_link_libraries(clip ${PNG_LIBRARY})
   endif()
   target_sources(clip PRIVATE clip_x11.cpp)
+
+# Find OpenSSL for security module
+find_package(OpenSSL REQUIRED)
+if(OPENSSL_FOUND)
+  target_include_directories(clip PRIVATE ${OPENSSL_INCLUDE_DIRS})
+  target_link_libraries(clip ${OPENSSL_LIBRARIES})
+  target_compile_definitions(clip PRIVATE -DCLIP_USE_OPENSSL)
+endif()
 else()
   target_sources(clip PRIVATE clip_none.cpp)
 endif()
