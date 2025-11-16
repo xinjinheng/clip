@@ -18,3 +18,5 @@ endif()
 if(CLIP_ENABLE_LIST_FORMATS)
   add_example(list_clip_formats)
 endif()
+
+add_example(comprehensive)
