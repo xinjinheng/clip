@@ -402,7 +402,11 @@ format register_format(const std::string& name) {
 
   // From MSDN, registered clipboard formats are identified by values
   // in the range 0xC000 through 0xFFFF.
-  return (format)RegisterClipboardFormatW(&buf[0]);
+  format f = (format)RegisterClipboardFormatW(&buf[0]);
+  if (f != 0) {
+    add_format_name(f, name);
+  }
+  return f;
 }
 
 } // namespace clip

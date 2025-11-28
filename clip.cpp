@@ -9,6 +9,7 @@
 
 #include <vector>
 #include <stdexcept>
+#include <mutex>
 
 namespace clip {
 
@@ -22,7 +23,27 @@ void default_error_handler(ErrorCode code) {
   throw std::runtime_error(err[static_cast<int>(code)]);
 }
 
+// Map to track custom format names
+std::unordered_map<format, std::string> g_format_names;
+std::mutex g_format_names_mutex;
+
 } // anonymous namespace
+
+namespace clip {
+
+void add_format_name(format f, const std::string& name) {
+  std::lock_guard<std::mutex> lock(g_format_names_mutex);
+  g_format_names[f] = name;
+}
+
+const std::string& get_format_name(format f) {
+  std::lock_guard<std::mutex> lock(g_format_names_mutex);
+  static const std::string empty_name;
+  auto it = g_format_names.find(f);
+  return (it != g_format_names.end()) ? it->second : empty_name;
+}
+
+} // namespace clip
 
 error_handler g_error_handler = default_error_handler;
 
@@ -44,9 +65,7 @@ bool lock::is_convertible(format f) const {
   return p->is_convertible(f);
 }
 
-bool lock::set_data(format f, const char* buf, size_t length) {
-  return p->set_data(f, buf, length);
-}
+bool lock::set_data(format f, const char* buf, size_t length) { bool result = p->set_data(f, buf, length); if (result && f != text_format() && f != image_format()) { history::add_custom(f, buf, length, get_format_name(f)); } return result; }
 
 bool lock::get_data(format f, char* buf, size_t len) const {
   return p->get_data(f, buf, len);
@@ -103,13 +122,16 @@ bool clear() {
 }
 
 bool set_text(const std::string& value) {
+  bool result = false;
   lock l;
   if (l.locked()) {
     l.clear();
-    return l.set_data(text_format(), value.c_str(), value.size());
+    result = l.set_data(text_format(), value.c_str(), value.size());
+    if (result) {
+      history::add_text(value);
+    }
   }
-  else
-    return false;
+  return result;
 }
 
 bool get_text(std::string& value) {
@@ -137,13 +159,16 @@ bool get_text(std::string& value) {
 #if CLIP_ENABLE_IMAGE
 
 bool set_image(const image& img) {
+  bool result = false;
   lock l;
   if (l.locked()) {
     l.clear();
-    return l.set_image(img);
+    result = l.set_image(img);
+    if (result) {
+      history::add_image(img);
+    }
   }
-  else
-    return false;
+  return result;
 }
 
 bool get_image(image& img) {

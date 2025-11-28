@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "clip_history.h"
 
 namespace clip {
 
@@ -75,14 +76,18 @@ namespace clip {
 
 #if CLIP_ENABLE_LIST_FORMATS
     // Returns the list of available formats (by name) in the
-    // clipboard.
-    std::vector<format_info> list_formats() const;
+  // clipboard.
+  std::vector<format_info> list_formats() const;
 #endif // CLIP_ENABLE_LIST_FORMATS
 
-  private:
-    class impl;
-    std::unique_ptr<impl> p;
-  };
+private:
+  class impl;
+  std::unique_ptr<impl> p;
+};
+
+// Helper functions for custom format names
+void add_format_name(format f, const std::string& name);
+const std::string& get_format_name(format f);
 
   format register_format(const std::string& name);
 
@@ -197,8 +202,16 @@ namespace clip {
 #endif // CLIP_ENABLE_IMAGE
 
   // ======================================================================
-  // Platform-specific
-  // ======================================================================
+// History
+// ======================================================================
+
+// High-level API to access clipboard history items. These functions return false in case of error.
+bool get_history_text(int index, std::string& value);
+int get_history_text_count();
+
+// ======================================================================
+// Platform-specific
+// ======================================================================
 
   // Only for X11: Sets the time (in milliseconds) that we must wait
   // for the selection/clipboard owner to receive the content. This
