@@ -403,7 +403,9 @@ public:
   format register_format(const std::string& name) {
     xcb_atom_t atom = get_atom(name.c_str());
     m_custom_formats.push_back(atom);
-    return (format)(m_custom_formats.size()-1) + kBaseForCustomFormats;
+    format f = (format)(m_custom_formats.size()-1) + kBaseForCustomFormats;
+    add_format_name(f, name);
+    return f;
   }
 
 private:
