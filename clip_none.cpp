@@ -69,16 +69,31 @@ size_t lock::impl::get_data_length(format f) const {
 
 #if CLIP_ENABLE_IMAGE
 
-bool lock::impl::set_image(const image& image) {
-  return false;               // TODO
+// Static storage for image data in none platform
+static image g_image_data;
+
+bool lock::impl::set_image(const image& img) {
+  if (img.is_valid()) {
+    g_image_data = img;
+    return true;
+  }
+  return false;
 }
 
-bool lock::impl::get_image(image& image) const {
-  return false;               // TODO
+bool lock::impl::get_image(image& img) const {
+  if (g_image_data.is_valid()) {
+    img = g_image_data;
+    return true;
+  }
+  return false;
 }
 
 bool lock::impl::get_image_spec(image_spec& spec) const {
-  return false;               // TODO
+  if (g_image_data.is_valid()) {
+    spec = g_image_data.spec();
+    return true;
+  }
+  return false;
 }
 
 #endif // CLIP_ENABLE_IMAGE

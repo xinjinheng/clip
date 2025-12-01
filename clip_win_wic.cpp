@@ -26,6 +26,9 @@ struct coinit {
   HRESULT hr;
   coinit() {
     hr = CoInitialize(nullptr);
+    if (FAILED(hr)) {
+      CLIP_ERROR(ErrorCode::ComInitializationFailed, "Failed to initialize COM library");
+    }
   }
   ~coinit() {
     if (hr == S_OK || hr == S_FALSE)
