@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "clip_error.h"
+#include "clip_log.h"
+
 namespace clip {
 
   // ======================================================================
@@ -104,20 +107,24 @@ namespace clip {
   bool clear();
 
   // ======================================================================
-  // Error handling
+  // Error handling (deprecated - use clip_error.h instead)
   // ======================================================================
 
-  enum class ErrorCode {
+  // This enum is deprecated. Use the ErrorCode enum in clip_error.h instead.
+  enum class ErrorCodeDeprecated {
     CannotLock,
 #if CLIP_ENABLE_IMAGE
     ImageNotSupported,
 #endif
   };
 
-  typedef void (*error_handler)(ErrorCode code);
+  // This type is deprecated. Use the error_handler type in clip_error.h instead.
+  typedef void (*error_handler_deprecated)(ErrorCodeDeprecated code);
 
-  void set_error_handler(error_handler f);
-  error_handler get_error_handler();
+  // This function is deprecated. Use the set_error_handler function in clip_error.h instead.
+  void set_error_handler(error_handler_deprecated f);
+  // This function is deprecated. Use the get_error_handler function in clip_error.h instead.
+  error_handler_deprecated get_error_handler();
 
   // ======================================================================
   // Text
@@ -176,7 +183,7 @@ namespace clip {
     char* data() const { return m_data; }
     const image_spec& spec() const { return m_spec; }
 
-    bool is_valid() const { return m_data != nullptr; }
+    bool is_valid() const;
     void reset();
 
   private:

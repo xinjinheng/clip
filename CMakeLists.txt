@@ -25,7 +25,7 @@ if(UNIX AND NOT APPLE)
   option(CLIP_X11_WITH_PNG "Compile with libpng to support copy/paste image in png format" on)
 endif()
 
-add_library(clip clip.cpp)
+add_library(clip clip.cpp clip_error.cpp clip_log.cpp)
 
 if(CLIP_ENABLE_IMAGE)
   target_sources(clip PRIVATE image.cpp)
