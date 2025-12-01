@@ -26,12 +26,15 @@ struct coinit {
   HRESULT hr;
   coinit() {
     hr = CoInitialize(nullptr);
+    if (FAILED(hr)) {
+      CLIP_LOG_ERROR("Failed to initialize COM library: HRESULT 0x%08X", hr);
+    }
   }
   ~coinit() {
     if (hr == S_OK || hr == S_FALSE)
       CoUninitialize();
   }
-};
+}
 
 template<class T>
 class comptr {
@@ -124,37 +127,54 @@ bool write_png_on_stream(const image& image,
                          IStream* stream) {
   const image_spec& spec = image.spec();
 
+  if (!image.is_valid()) {
+    CLIP_LOG_ERROR("Attempt to write invalid image to PNG stream");
+    return false;
+  }
+
   comptr<IWICBitmapEncoder> encoder;
   HRESULT hr = CoCreateInstance(CLSID_WICPngEncoder,
                                 nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&encoder));
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to create WIC PNG encoder: HRESULT 0x%08X", hr);
     return false;
+  }
 
   hr = encoder->Initialize(stream, WICBitmapEncoderNoCache);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to initialize WIC PNG encoder: HRESULT 0x%08X", hr);
     return false;
+  }
 
   comptr<IWICBitmapFrameEncode> frame;
   comptr<IPropertyBag2> options;
   hr = encoder->CreateNewFrame(&frame, &options);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to create WIC bitmap frame: HRESULT 0x%08X", hr);
     return false;
+  }
 
   hr = frame->Initialize(options.get());
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to initialize WIC bitmap frame: HRESULT 0x%08X", hr);
     return false;
+  }
 
   // PNG encoder (and decoder) only supports GUID_WICPixelFormat32bppBGRA for 32bpp.
   // See: https://docs.microsoft.com/en-us/windows/win32/wic/-wic-codec-native-pixel-formats#png-native-codec
   WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat32bppBGRA;
   hr = frame->SetPixelFormat(&pixelFormat);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to set WIC pixel format: HRESULT 0x%08X", hr);
     return false;
+  }
 
   hr = frame->SetSize(spec.width, spec.height);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to set WIC bitmap size: HRESULT 0x%08X", hr);
     return false;
+  }
 
   std::vector<uint32_t> buf;
   uint8_t* ptr = (uint8_t*)image.data();
@@ -189,15 +209,22 @@ bool write_png_on_stream(const image& image,
                           bytes_per_row,
                           bytes_per_row * spec.height,
                           (BYTE*)ptr);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to write WIC bitmap pixels: HRESULT 0x%08X", hr);
     return false;
+  }
 
   hr = frame->Commit();
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to commit WIC bitmap frame: HRESULT 0x%08X", hr);
     return false;
+  }
 
   hr = encoder->Commit();
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    CLIP_LOG_ERROR("Failed to commit WIC PNG encoder: HRESULT 0x%08X", hr);
+    return false;
+  }
     return false;
 
   return true;
