@@ -108,16 +108,76 @@ namespace clip {
   // ======================================================================
 
   enum class ErrorCode {
+    // General errors
+    Success,
     CannotLock,
+    InvalidArgument,
+    NullPointerException,
+    MemoryAllocationFailed,
+    OperationFailed,
+    
+    // Format-related errors
+    FormatNotSupported,
+    FormatConversionFailed,
+    InvalidFormat,
+    
+    // Image-related errors
 #if CLIP_ENABLE_IMAGE
     ImageNotSupported,
+    ImageInvalid,
+    ImageFormatError,
+    ImageIOError,
 #endif
+    
+    // System-related errors
+    SystemCallFailed,
+    SystemCallTimeout,
+    COMInitializationFailed,
+    
+    // Platform-specific errors
+    X11Error,
+    WindowsError,
+    OSXError
   };
 
   typedef void (*error_handler)(ErrorCode code);
 
   void set_error_handler(error_handler f);
   error_handler get_error_handler();
+
+  // ======================================================================
+  // Logging system
+  // ======================================================================
+
+  enum class LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error
+  };
+
+  // Set the minimum log level to output
+  void set_log_level(LogLevel level);
+  LogLevel get_log_level();
+
+  // Get the last error information
+  std::string last_error();
+
+  // Internal logging functions (used by the library)
+  void log_debug(const char* file, int line, const char* format, ...);
+  void log_info(const char* file, int line, const char* format, ...);
+  void log_warn(const char* file, int line, const char* format, ...);
+  void log_error(const char* file, int line, const char* format, ...);
+
+  // Macros for convenient logging
+#define CLIP_LOG_DEBUG(fmt, ...) clip::log_debug(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define CLIP_LOG_INFO(fmt, ...) clip::log_info(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define CLIP_LOG_WARN(fmt, ...) clip::log_warn(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define CLIP_LOG_ERROR(fmt, ...) clip::log_error(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+
+  // ======================================================================
+  // Platform-specific
+
 
   // ======================================================================
   // Text

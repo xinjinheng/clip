@@ -32,14 +32,25 @@ image::image()
 
 image::image(const image_spec& spec)
   : m_own_data(true),
-    m_data(new char[spec.required_data_size()]),
+    m_data(nullptr),
     m_spec(spec) {
+  std::size_t n = spec.required_data_size();
+  if (n > 0) {
+    m_data = new (std::nothrow) char[n];
+    if (!m_data) {
+      CLIP_LOG_ERROR("Failed to allocate memory for image (size: %zu bytes)", n);
+      m_own_data = false;
+    }
+  }
 }
 
 image::image(const void* data, const image_spec& spec)
   : m_own_data(false),
     m_data((char*)data),
     m_spec(spec) {
+  if (!data) {
+    CLIP_LOG_WARN("Creating image with null data pointer");
+  }
 }
 
 image::image(const image& image)
@@ -80,14 +91,24 @@ void image::reset() {
 void image::copy_image(const image& image) {
   reset();
 
+  if (!image.is_valid()) {
+    CLIP_LOG_WARN("Copying invalid image");
+    return;
+  }
+
   m_spec = image.spec();
   std::size_t n = m_spec.required_data_size();
 
   m_own_data = true;
-  m_data = new char[n];
-  std::copy(image.data(),
-            image.data()+n,
-            m_data);
+  m_data = new (std::nothrow) char[n];
+  if (m_data) {
+    std::copy(image.data(),
+              image.data()+n,
+              m_data);
+  } else {
+    CLIP_LOG_ERROR("Failed to allocate memory for image copy (size: %zu bytes)", n);
+    m_own_data = false;
+  }
 }
 
 void image::move_image(image&& image) {

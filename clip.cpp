@@ -9,22 +9,121 @@
 
 #include <vector>
 #include <stdexcept>
+#include <cstdarg>
+#include <cstdio>
+#include <string>
 
 namespace clip {
 
-namespace {
+namespace { 
 
-void default_error_handler(ErrorCode code) {
-  static const char* err[] = {
-    "Cannot lock clipboard",
-    "Image format is not supported"
-  };
-  throw std::runtime_error(err[static_cast<int>(code)]);
-}
+void default_error_handler(ErrorCode code) { 
+  static const char* err[] = { 
+    "Success",
+    "Cannot lock clipboard", 
+    "Invalid argument",
+    "Null pointer exception",
+    "Memory allocation failed",
+    "Operation failed",
+    "Format not supported",
+    "Format conversion failed",
+    "Invalid format",
+#if CLIP_ENABLE_IMAGE
+    "Image format is not supported",
+    "Invalid image",
+    "Image format error",
+    "Image I/O error",
+#endif
+    "System call failed",
+    "System call timeout",
+    "COM initialization failed",
+    "X11 error",
+    "Windows error",
+    "OSX error"
+  }; 
+  const char* error_msg = (static_cast<int>(code) < sizeof(err)/sizeof(err[0])) ? 
+                          err[static_cast<int>(code)] : "Unknown error"; 
+  throw std::runtime_error(error_msg); 
+} 
 
-} // anonymous namespace
+// Logging variables
+LogLevel g_log_level = LogLevel::Warn; // Default to warn level
+std::string g_last_error; 
+
+} // anonymous namespace 
 
 error_handler g_error_handler = default_error_handler;
+
+void set_log_level(LogLevel level) {
+  g_log_level = level;
+}
+
+LogLevel get_log_level() {
+  return g_log_level;
+}
+
+std::string last_error() {
+  return g_last_error;
+}
+
+void log_debug(const char* file, int line, const char* format, ...) {
+  if (g_log_level > LogLevel::Debug) return;
+  
+  va_list args;
+  va_start(args, format);
+  
+  char buf[1024];
+  int len = snprintf(buf, sizeof(buf), "[DEBUG] %s:%d: ", file, line);
+  vsnprintf(buf + len, sizeof(buf) - len, format, args);
+  
+  va_end(args);
+  fprintf(stderr, "%s\n", buf);
+}
+
+void log_info(const char* file, int line, const char* format, ...) {
+  if (g_log_level > LogLevel::Info) return;
+  
+  va_list args;
+  va_start(args, format);
+  
+  char buf[1024];
+  int len = snprintf(buf, sizeof(buf), "[INFO] %s:%d: ", file, line);
+  vsnprintf(buf + len, sizeof(buf) - len, format, args);
+  
+  va_end(args);
+  fprintf(stderr, "%s\n", buf);
+}
+
+void log_warn(const char* file, int line, const char* format, ...) {
+  if (g_log_level > LogLevel::Warn) return;
+  
+  va_list args;
+  va_start(args, format);
+  
+  char buf[1024];
+  int len = snprintf(buf, sizeof(buf), "[WARN] %s:%d: ", file, line);
+  vsnprintf(buf + len, sizeof(buf) - len, format, args);
+  
+  va_end(args);
+  fprintf(stderr, "%s\n", buf);
+}
+
+void log_error(const char* file, int line, const char* format, ...) {
+  if (g_log_level > LogLevel::Error) return;
+  
+  va_list args;
+  va_start(args, format);
+  
+  char buf[1024];
+  int len = snprintf(buf, sizeof(buf), "[ERROR] %s:%d: ", file, line);
+  vsnprintf(buf + len, sizeof(buf) - len, format, args);
+  
+  va_end(args);
+  fprintf(stderr, "%s\n", buf);
+  
+  // Store the last error
+  g_last_error = buf;
+}
 
 lock::lock(void* native_window_handle)
   : p(new impl(native_window_handle)) {

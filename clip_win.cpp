@@ -128,6 +128,11 @@ bool lock::impl::is_convertible(format f) const {
 bool lock::impl::set_data(format f, const char* buf, size_t len) {
   bool result = false;
 
+  if (!buf && len > 0) {
+    CLIP_LOG_ERROR("set_data: null buffer with non-zero length");
+    return false;
+  }
+
   if (f == text_format()) {
     if (len > 0) {
       int reqsize = MultiByteToWideChar(CP_UTF8, 0, buf, len, NULL, 0);
@@ -135,28 +140,62 @@ bool lock::impl::set_data(format f, const char* buf, size_t len) {
         ++reqsize;
 
         Hglobal hglobal(sizeof(WCHAR)*reqsize);
+        if (!hglobal) {
+          CLIP_LOG_ERROR("set_data: failed to allocate memory for text conversion (size: %zu bytes)", sizeof(WCHAR)*reqsize);
+          return false;
+        }
+
         LPWSTR lpstr = static_cast<LPWSTR>(GlobalLock(hglobal));
-        MultiByteToWideChar(CP_UTF8, 0, buf, len, lpstr, reqsize);
+        if (!lpstr) {
+          CLIP_LOG_ERROR("set_data: failed to lock global memory for text conversion");
+          return false;
+        }
+
+        int converted = MultiByteToWideChar(CP_UTF8, 0, buf, len, lpstr, reqsize);
+        if (converted == 0) {
+          CLIP_LOG_ERROR("set_data: failed to convert UTF-8 text to wide string");
+          GlobalUnlock(hglobal);
+          return false;
+        }
+
         GlobalUnlock(hglobal);
 
-        result = (SetClipboardData(CF_UNICODETEXT, hglobal)) ? true: false;
-        if (result)
+        if (SetClipboardData(CF_UNICODETEXT, hglobal)) {
+          result = true;
           hglobal.release();
+        } else {
+          CLIP_LOG_ERROR("set_data: failed to set clipboard data for text format");
+        }
+      } else {
+        CLIP_LOG_ERROR("set_data: failed to calculate required size for wide string conversion");
       }
     }
   }
   else {
     Hglobal hglobal(len+sizeof(CustomSizeT));
-    if (hglobal) {
-      auto dst = (uint8_t*)GlobalLock(hglobal);
-      if (dst) {
-        *((CustomSizeT*)dst) = len;
-        memcpy(dst+sizeof(CustomSizeT), buf, len);
-        GlobalUnlock(hglobal);
-        result = (SetClipboardData(f, hglobal) ? true: false);
-        if (result)
-          hglobal.release();
-      }
+    if (!hglobal) {
+      CLIP_LOG_ERROR("set_data: failed to allocate memory for custom format (size: %zu bytes)", len+sizeof(CustomSizeT));
+      return false;
+    }
+
+    auto dst = (uint8_t*)GlobalLock(hglobal);
+    if (!dst) {
+      CLIP_LOG_ERROR("set_data: failed to lock global memory for custom format");
+      return false;
+    }
+
+    *((CustomSizeT*)dst) = len;
+    if (len > 0) {
+      memcpy(dst+sizeof(CustomSizeT), buf, len);
+    }
+
+    GlobalUnlock(hglobal);
+
+    if (SetClipboardData(f, hglobal)) {
+      result = true;
+      hglobal.release();
+    } else {
+      CLIP_LOG_ERROR("set_data: failed to set clipboard data for custom format %zu", f);
     }
   }
 
@@ -166,8 +205,15 @@ bool lock::impl::set_data(format f, const char* buf, size_t len) {
 bool lock::impl::get_data(format f, char* buf, size_t len) const {
   assert(buf);
 
-  if (!buf || !is_convertible(f))
+  if (!buf) {
+    CLIP_LOG_ERROR("get_data: null buffer");
     return false;
+  }
+
+  if (!is_convertible(f)) {
+    CLIP_LOG_ERROR("get_data: format %zu is not convertible", f);
+    return false;
+  }
 
   bool result = false;
 
@@ -177,18 +223,33 @@ bool lock::impl::get_data(format f, char* buf, size_t len) const {
       if (hglobal) {
         LPWSTR lpstr = static_cast<LPWSTR>(GlobalLock(hglobal));
         if (lpstr) {
-          size_t reqsize =
+          size_t reqsize = 
             WideCharToMultiByte(CP_UTF8, 0, lpstr, -1,
                                 nullptr, 0, nullptr, nullptr);
 
-          assert(reqsize <= len);
+          if (reqsize == 0) {
+            CLIP_LOG_ERROR("get_data: failed to calculate required size for UTF-8 conversion");
+            GlobalUnlock(hglobal);
+            return false;
+          }
+
           if (reqsize <= len) {
-            WideCharToMultiByte(CP_UTF8, 0, lpstr, -1,
-                                buf, reqsize, nullptr, nullptr);
-            result = true;
+            int converted = WideCharToMultiByte(CP_UTF8, 0, lpstr, -1,
+                                                buf, reqsize, nullptr, nullptr);
+            if (converted > 0) {
+              result = true;
+            } else {
+              CLIP_LOG_ERROR("get_data: failed to convert wide string to UTF-8");
+            }
+          } else {
+            CLIP_LOG_ERROR("get_data: buffer too small for text data (required: %zu, provided: %zu)", reqsize, len);
           }
           GlobalUnlock(hglobal);
+        } else {
+          CLIP_LOG_ERROR("get_data: failed to lock global memory for Unicode text");
         }
+      } else {
+        CLIP_LOG_ERROR("get_data: failed to get clipboard data for Unicode text format");
       }
     }
     else if (IsClipboardFormatAvailable(CF_TEXT)) {
@@ -196,12 +257,22 @@ bool lock::impl::get_data(format f, char* buf, size_t len) const {
       if (hglobal) {
         LPSTR lpstr = static_cast<LPSTR>(GlobalLock(hglobal));
         if (lpstr) {
-          // TODO check length
-          memcpy(buf, lpstr, len);
-          result = true;
+          size_t str_len = strlen(lpstr) + 1;
+          if (str_len <= len) {
+            memcpy(buf, lpstr, str_len);
+            result = true;
+          } else {
+            CLIP_LOG_ERROR("get_data: buffer too small for ANSI text data (required: %zu, provided: %zu)", str_len, len);
+          }
           GlobalUnlock(hglobal);
+        } else {
+          CLIP_LOG_ERROR("get_data: failed to lock global memory for ANSI text");
         }
+      } else {
+        CLIP_LOG_ERROR("get_data: failed to get clipboard data for ANSI text format");
       }
+    } else {
+      CLIP_LOG_ERROR("get_data: no text format available in clipboard");
     }
   }
   else {
@@ -209,6 +280,11 @@ bool lock::impl::get_data(format f, char* buf, size_t len) const {
       HGLOBAL hglobal = GetClipboardData(f);
       if (hglobal) {
         const SIZE_T total_size = GlobalSize(hglobal);
+        if (total_size < sizeof(CustomSizeT)) {
+          CLIP_LOG_ERROR("get_data: invalid data size for custom format %zu (too small)", f);
+          return false;
+        }
+
         auto ptr = (const uint8_t*)GlobalLock(hglobal);
         if (ptr) {
           CustomSizeT reqsize = *((CustomSizeT*)ptr);
@@ -217,17 +293,26 @@ bool lock::impl::get_data(format f, char* buf, size_t len) const {
           // number of bytes of the hglobal data is greater than the
           // GlobalSize(hglobal), something is wrong, it should not
           // happen.
-          assert(reqsize <= total_size);
-          if (reqsize > total_size)
+          if (reqsize > total_size) {
+            CLIP_LOG_WARN("get_data: data size mismatch for custom format %zu (registered: %zu, actual: %zu)", f, reqsize, total_size);
             reqsize = total_size - sizeof(CustomSizeT);
+          }
 
           if (reqsize <= len) {
             memcpy(buf, ptr+sizeof(CustomSizeT), reqsize);
             result = true;
+          } else {
+            CLIP_LOG_ERROR("get_data: buffer too small for custom format %zu (required: %zu, provided: %zu)", f, reqsize, len);
           }
           GlobalUnlock(hglobal);
+        } else {
+          CLIP_LOG_ERROR("get_data: failed to lock global memory for custom format %zu", f);
         }
+      } else {
+        CLIP_LOG_ERROR("get_data: failed to get clipboard data for custom format %zu", f);
       }
+    } else {
+      CLIP_LOG_ERROR("get_data: custom format %zu not available in clipboard", f);
     }
   }
 
@@ -235,7 +320,10 @@ bool lock::impl::get_data(format f, char* buf, size_t len) const {
 }
 
 size_t lock::impl::get_data_length(format f) const {
-  size_t len = 0;
+  if (!is_convertible(f)) {
+    CLIP_LOG_ERROR("get_data_length: format %zu is not convertible", f);
+    return 0;
+  }
 
   if (f == text_format()) {
     if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
@@ -243,44 +331,78 @@ size_t lock::impl::get_data_length(format f) const {
       if (hglobal) {
         LPWSTR lpstr = static_cast<LPWSTR>(GlobalLock(hglobal));
         if (lpstr) {
-          len =
+          size_t reqsize = 
             WideCharToMultiByte(CP_UTF8, 0, lpstr, -1,
                                 nullptr, 0, nullptr, nullptr);
+          if (reqsize == 0) {
+            CLIP_LOG_ERROR("get_data_length: failed to calculate required size for UTF-8 conversion");
+            GlobalUnlock(hglobal);
+            return 0;
+          }
           GlobalUnlock(hglobal);
+          return reqsize;
+        } else {
+          CLIP_LOG_ERROR("get_data_length: failed to lock global memory for Unicode text");
         }
+      } else {
+        CLIP_LOG_ERROR("get_data_length: failed to get clipboard data for Unicode text format");
       }
     }
     else if (IsClipboardFormatAvailable(CF_TEXT)) {
       HGLOBAL hglobal = GetClipboardData(CF_TEXT);
       if (hglobal) {
-        LPSTR lpstr = (LPSTR)GlobalLock(hglobal);
+        LPSTR lpstr = static_cast<LPSTR>(GlobalLock(hglobal));
         if (lpstr) {
-          len = strlen(lpstr) + 1;
+          size_t len = strlen(lpstr) + 1;
           GlobalUnlock(hglobal);
+          return len;
+        } else {
+          CLIP_LOG_ERROR("get_data_length: failed to lock global memory for ANSI text");
         }
+      } else {
+        CLIP_LOG_ERROR("get_data_length: failed to get clipboard data for ANSI text format");
       }
+    } else {
+      CLIP_LOG_ERROR("get_data_length: no text format available in clipboard");
     }
   }
-  else if (f != empty_format()) {
+  else {
     if (IsClipboardFormatAvailable(f)) {
       HGLOBAL hglobal = GetClipboardData(f);
       if (hglobal) {
         const SIZE_T total_size = GlobalSize(hglobal);
+        if (total_size < sizeof(CustomSizeT)) {
+          CLIP_LOG_ERROR("get_data_length: invalid data size for custom format %zu (too small)", f);
+          return 0;
+        }
+
         auto ptr = (const uint8_t*)GlobalLock(hglobal);
         if (ptr) {
-          len = *((CustomSizeT*)ptr);
+          CustomSizeT reqsize = *((CustomSizeT*)ptr);
 
-          assert(len <= total_size);
-          if (len > total_size)
-            len = total_size - sizeof(CustomSizeT);
+          // If the registered length of data in the first CustomSizeT
+          // number of bytes of the hglobal data is greater than the
+          // GlobalSize(hglobal), something is wrong, it should not
+          // happen.
+          if (reqsize > total_size) {
+            CLIP_LOG_WARN("get_data_length: data size mismatch for custom format %zu (registered: %zu, actual: %zu)", f, reqsize, total_size);
+            reqsize = total_size - sizeof(CustomSizeT);
+          }
 
           GlobalUnlock(hglobal);
+          return reqsize;
+        } else {
+          CLIP_LOG_ERROR("get_data_length: failed to lock global memory for custom format %zu", f);
         }
+      } else {
+        CLIP_LOG_ERROR("get_data_length: failed to get clipboard data for custom format %zu", f);
       }
+    } else {
+      CLIP_LOG_ERROR("get_data_length: custom format %zu not available in clipboard", f);
     }
   }
 
-  return len;
+  return 0;
 }
 
 #if CLIP_ENABLE_LIST_FORMATS
@@ -318,6 +440,11 @@ std::vector<format_info> lock::impl::list_formats() const {
     format_id = EnumClipboardFormats(format_id);
   }
 
+  DWORD last_error = GetLastError();
+  if (last_error != ERROR_SUCCESS && last_error != ERROR_NO_MORE_ITEMS) {
+    CLIP_LOG_ERROR("list_formats: EnumClipboardFormats failed with error %lu", last_error);
+  }
+
   return formats;
 }
 
@@ -326,26 +453,43 @@ std::vector<format_info> lock::impl::list_formats() const {
 #if CLIP_ENABLE_IMAGE
 
 bool lock::impl::set_image(const image& image) {
+  if (image.empty()) {
+    CLIP_LOG_ERROR("set_image: empty image");
+    return false;
+  }
+
   const image_spec& spec = image.spec();
 
   // Add the PNG clipboard format for images with alpha channel
   // (useful to communicate with some Windows programs that only use
   // alpha data from PNG clipboard format)
-  if (spec.bits_per_pixel == 32 &&
-      spec.alpha_mask) {
+  if (spec.bits_per_pixel == 32 && spec.alpha_mask) {
     UINT png_format = RegisterClipboardFormatA("PNG");
     if (png_format) {
       Hglobal png_handle(win::write_png(image));
-      if (png_handle)
-        SetClipboardData(png_format, png_handle);
+      if (png_handle) {
+        if (!SetClipboardData(png_format, png_handle)) {
+          CLIP_LOG_ERROR("set_image: failed to set PNG clipboard data, error %lu", GetLastError());
+        }
+      } else {
+        CLIP_LOG_ERROR("set_image: failed to create PNG data");
+      }
+    } else {
+      CLIP_LOG_ERROR("set_image: failed to register PNG clipboard format");
     }
   }
 
   Hglobal hmem(clip::win::create_dibv5(image));
-  if (!hmem)
+  if (!hmem) {
+    CLIP_LOG_ERROR("set_image: failed to create DIBV5 data");
     return false;
+  }
 
-  SetClipboardData(CF_DIBV5, hmem);
+  if (!SetClipboardData(CF_DIBV5, hmem)) {
+    CLIP_LOG_ERROR("set_image: failed to set DIBV5 clipboard data, error %lu", GetLastError());
+    return false;
+  }
+
   return true;
 }
 
@@ -358,16 +502,37 @@ bool lock::impl::get_image(image& output_img) const {
     if (handle) {
       size_t size = GlobalSize(handle);
       uint8_t* data = (uint8_t*)GlobalLock(handle);
-      bool result = read_img(data, size, &output_img, nullptr);
-      GlobalUnlock(handle);
-      if (result)
-        return true;
+      if (data) {
+        bool result = read_img(data, size, &output_img, nullptr);
+        if (result) {
+          GlobalUnlock(handle);
+          return true;
+        } else {
+          CLIP_LOG_ERROR("get_image: failed to load image from WIC format %u", cbformat);
+        }
+        GlobalUnlock(handle);
+      } else {
+        CLIP_LOG_ERROR("get_image: failed to lock global memory for WIC format %u", cbformat);
+      }
+    } else {
+      CLIP_LOG_ERROR("get_image: failed to get clipboard data for WIC format %u", cbformat);
     }
+  } else {
+    CLIP_LOG_DEBUG("get_image: no WIC-compatible image format available in clipboard");
   }
 
   // If we couldn't find any, we try to use the regular DIB format.
   win::BitmapInfo bi;
-  return bi.to_image(output_img);
+  if (bi.is_valid()) {
+    bool result = bi.to_image(output_img);
+    if (!result) {
+      CLIP_LOG_ERROR("get_image: failed to load image from DIB format");
+    }
+    return result;
+  } else {
+    CLIP_LOG_ERROR("get_image: no valid DIB format available in clipboard");
+    return false;
+  }
 }
 
 bool lock::impl::get_image_spec(image_spec& spec) const {
